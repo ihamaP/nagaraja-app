@@ -339,6 +339,42 @@ tfoot th{background:#eef5fa;font-size:12px}
             </table></div>
             <div class="notice" style="margin-top:14px;margin-bottom:0"><b>Catatan:</b> Laporan ini adalah rekap iuran atlet, bukan laporan seluruh kas klub. Pengeluaran klub, saldo awal, dan pemasukan lain belum dicatat dalam aplikasi.</div>
         </div>
+
+        <div class="card subsection" id="duesTrendPanel">
+            <div class="section-title">🔎 Monitoring Iuran & Tunggakan 3 Bulan Terakhir — <span id="duesTrendPeriod">-</span></div>
+            <div class="notice">
+                Rekap otomatis membandingkan <b>3 bulan penuh sebelum bulan berjalan</b>. Bulan sebelum Tanggal Bergabung ditandai <b>Belum Bergabung</b> dan tidak dihitung sebagai tunggakan. Jika Tanggal Bergabung belum diisi, status belum bayar ditandai <b>Cek Tgl Bergabung</b> dan tidak dijumlahkan sebagai utang sampai tanggalnya dilengkapi.
+                Status khusus seperti Cuti, Atlet Baru, Akan Join, Pemutihan, dan Kompensasi tidak dihitung sebagai tunggakan. <b>Data Kosong</b> berarti catatan iuran untuk bulan yang sudah berlaku belum tersedia.
+            </div>
+            <div class="bpjs-status-grid" style="margin-top:14px">
+                <div class="mini-card"><div class="label">MENUNGGAK 1 BULAN</div><div class="value" id="trendOverdue1">0</div><div class="bpjs-summary-note">Atlet</div></div>
+                <div class="mini-card"><div class="label">MENUNGGAK 2 BULAN</div><div class="value" id="trendOverdue2">0</div><div class="bpjs-summary-note">Atlet</div></div>
+                <div class="mini-card"><div class="label">MENUNGGAK 3 BULAN</div><div class="value" id="trendOverdue3">0</div><div class="bpjs-summary-note">Atlet</div></div>
+                <div class="mini-card"><div class="label">TOTAL NILAI TUNGGAKAN</div><div class="value" id="trendOverdueAmount" style="font-size:18px">Rp0</div><div class="bpjs-summary-note">Akumulasi 3 bulan</div></div>
+                <div class="mini-card"><div class="label">DATA KOSONG / PERLU CEK</div><div class="value" id="trendMissingCount">0</div><div class="bpjs-summary-note">Atlet dengan histori belum lengkap</div></div>
+            </div>
+            <div class="toolbar">
+                <input id="duesTrendSearch" placeholder="🔎 Cari nama / NRA atlet..." style="min-width:240px">
+                <select id="duesTrendFilter" class="form-control" style="min-width:190px">
+                    <option value="all">Semua Atlet Aktif</option>
+                    <option value="arrears">Ada Tunggakan</option>
+                    <option value="missing">Data Kosong / Perlu Cek</option>
+                    <option value="clear">Tidak Ada Tunggakan</option>
+                </select>
+                <button class="btn btn-success" type="button" onclick="exportThreeMonthDuesReport()">📊 Export Rekap 3 Bulan</button>
+                <button class="btn btn-secondary" type="button" onclick="printFinanceReport()">🖨️ Cetak Laporan</button>
+            </div>
+            <div class="table-wrap">
+                <table style="min-width:1050px">
+                    <thead id="duesTrendHead"></thead>
+                    <tbody id="duesTrendTable"></tbody>
+                    <tfoot id="duesTrendFoot"></tfoot>
+                </table>
+            </div>
+            <div style="font-size:11px;color:var(--muted);margin-top:10px">
+                Nominal tunggakan menjumlahkan iuran dengan status <b>Belum Bayar</b> dan breakdown <b>Belum Bayar</b>. Nilai per bulan mengikuti nominal iuran yang tercatat pada data atlet.
+            </div>
+        </div>
     </section>
 
     <!-- IMPORT -->
@@ -1005,6 +1041,8 @@ function init(){
     document.getElementById("athleteSearch").addEventListener("input",renderAthletes);
     document.getElementById("athleteStatusFilter").addEventListener("change",renderAthletes);
     document.getElementById("duesSearch").addEventListener("input",renderDues);
+    document.getElementById("duesTrendSearch")?.addEventListener("input",renderThreeMonthDuesReport);
+    document.getElementById("duesTrendFilter")?.addEventListener("change",renderThreeMonthDuesReport);
     document.getElementById("followupSearch").addEventListener("input",renderFollowup);
     document.getElementById("receiptSearch").addEventListener("input",renderReceipts);
     document.getElementById("bpjsParticipantSearch")?.addEventListener("input",renderBPJS);
@@ -1068,6 +1106,7 @@ function renderAll(){
     renderAthletes();
     renderDues();
     renderFinanceReport();
+    renderThreeMonthDuesReport();
     renderFollowup();
     renderReceipts();
     renderBPJS();
@@ -1554,6 +1593,194 @@ function renderFinanceReport(){
     document.getElementById("finExcludedTable").innerHTML=r.excluded.length?r.excluded.map((x,i)=>`
         <tr><td>${i+1}</td><td>${esc(x.a.nra||"-")}</td><td>${esc(x.a.name)}</td><td>${esc(x.d.breakdown||x.d.paid||"Status khusus")}</td><td>${rupiah(x.amount)}</td></tr>`).join("")
         :`<tr><td colspan="5" class="empty">Tidak ada status khusus.</td></tr>`;
+}
+
+function getPreviousCompletedMonthKeys(referenceDate=new Date()){
+    const firstDayThisMonth=new Date(referenceDate.getFullYear(),referenceDate.getMonth(),1);
+    return [3,2,1].map(offset=>{
+        const d=new Date(firstDayThisMonth.getFullYear(),firstDayThisMonth.getMonth()-offset,1);
+        return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}`;
+    });
+}
+
+function duesTrendMonthLabel(key){
+    const known=MONTHS.find(m=>m.key===key);
+    if(known)return known.label;
+    const parts=String(key||"").split("-");
+    if(parts.length!==2)return key;
+    const y=Number(parts[0]),m=Number(parts[1]);
+    if(!y||!m)return key;
+    return new Date(y,m-1,1).toLocaleDateString("id-ID",{month:"long",year:"numeric"});
+}
+
+function getAthleteDuesStartMonth(a){
+    // Gunakan Tanggal Bergabung yang diisi pengurus sebagai sumber kebenaran.
+    // Jangan menebak tanggal bergabung dari histori iuran karena bisa membuat atlet
+    // yang baru masuk terlihat memiliki tunggakan pada bulan sebelumnya.
+    const joinDate=String(a?.joinDate||"").trim();
+    const match=joinDate.match(/^(\d{4})-(\d{2})/);
+    if(!match)return "";
+    const month=Number(match[2]);
+    return month>=1 && month<=12 ? `${match[1]}-${match[2]}` : "";
+}
+
+function getThreeMonthDuesReportData(){
+    const months=getPreviousCompletedMonthKeys();
+    const rows=getActiveAthletes().map(a=>{
+        const startMonth=getAthleteDuesStartMonth(a);
+        const statuses=months.map(monthKey=>{
+            // Bulan sebelum tanggal bergabung bukan kewajiban iuran atlet ini.
+            if(startMonth && monthKey<startMonth){
+                return {monthKey,label:"Belum Bergabung",code:"not_joined",arrears:false,amount:0,detail:`Atlet mulai bergabung ${duesTrendMonthLabel(startMonth)}`};
+            }
+
+            const d=db.dues?.[monthKey]?.[a.id];
+            if(d && d.paid==="Sudah Bayar"){
+                return {monthKey,label:"Sudah Bayar",code:"paid",arrears:false,amount:0,detail:"Pembayaran tercatat"};
+            }
+            const breakdown=d?.breakdown||"Belum Bayar";
+            if(d && BREAKDOWNS.includes(breakdown) && breakdown!=="Belum Bayar"){
+                return {monthKey,label:breakdown,code:"special",arrears:false,amount:0,detail:"Status khusus; tidak dihitung sebagai tunggakan"};
+            }
+
+            // Tanpa tanggal bergabung, status belum bayar belum dapat dipastikan
+            // sebagai kewajiban. Tampilkan untuk validasi, bukan sebagai utang.
+            if(!startMonth){
+                return {monthKey,label:"Cek Tgl Bergabung",code:"join_unknown",arrears:false,amount:0,detail:"Isi Tanggal Bergabung pada Data Atlet sebelum menetapkan tunggakan"};
+            }
+            if(!d){
+                return {monthKey,label:"Data Kosong",code:"missing",arrears:false,amount:0,detail:"Catatan iuran pada bulan wajib ini belum tersedia"};
+            }
+            if(d.paid==="Belum Bayar" && breakdown==="Belum Bayar"){
+                return {monthKey,label:"Belum Bayar",code:"arrears",arrears:true,amount:Number(d.amount)||0,detail:"Termasuk tunggakan"};
+            }
+            return {monthKey,label:"Perlu Validasi",code:"validation",arrears:false,amount:0,detail:"Status pembayaran perlu diperiksa"};
+        });
+        const overdueMonths=statuses.filter(x=>x.arrears);
+        const eligibleCount=statuses.filter(x=>x.code!=="not_joined" && x.code!=="join_unknown").length;
+        const missing=statuses.some(x=>x.code==="missing" || x.code==="validation" || x.code==="join_unknown");
+        return {
+            a,
+            statuses,
+            eligibleCount,
+            overdueCount:overdueMonths.length,
+            overdueAmount:overdueMonths.reduce((sum,x)=>sum+x.amount,0),
+            missing
+        };
+    });
+    rows.sort((x,y)=>y.overdueCount-x.overdueCount || y.overdueAmount-x.overdueAmount || String(x.a.name||"").localeCompare(String(y.a.name||""),"id"));
+    return {months,rows};
+}
+
+function trendStatusBadge(status){
+    const cls=status.code==="paid"?"badge-success":status.code==="arrears"?"badge-danger":status.code==="missing" || status.code==="not_joined"?"badge-gray":status.code==="special"?"badge-info":"badge-warning";
+    return `<span class="badge ${cls}" title="${esc(status.detail)}">${esc(status.label)}</span>`;
+}
+
+function renderThreeMonthDuesReport(){
+    const head=document.getElementById("duesTrendHead");
+    const body=document.getElementById("duesTrendTable");
+    if(!head || !body)return;
+    const report=getThreeMonthDuesReportData();
+    const labels=report.months.map(duesTrendMonthLabel);
+    document.getElementById("duesTrendPeriod").textContent=labels.join(" • ");
+
+    const count1=report.rows.filter(x=>x.overdueCount===1).length;
+    const count2=report.rows.filter(x=>x.overdueCount===2).length;
+    const count3=report.rows.filter(x=>x.overdueCount===3).length;
+    const amount=report.rows.reduce((sum,x)=>sum+x.overdueAmount,0);
+    const missingCount=report.rows.filter(x=>x.missing).length;
+    document.getElementById("trendOverdue1").textContent=count1;
+    document.getElementById("trendOverdue2").textContent=count2;
+    document.getElementById("trendOverdue3").textContent=count3;
+    document.getElementById("trendOverdueAmount").textContent=rupiah(amount);
+    document.getElementById("trendMissingCount").textContent=missingCount;
+
+    head.innerHTML=`<tr><th>No</th><th>NRA</th><th>Nama Atlet</th>${labels.map(x=>`<th>${esc(x)}</th>`).join("")}<th>Bulan Berlaku</th><th>Jumlah Bulan Menunggak</th><th>Total Tunggakan</th></tr>`;
+    const q=(document.getElementById("duesTrendSearch")?.value||"").trim().toLowerCase();
+    const filter=document.getElementById("duesTrendFilter")?.value||"all";
+    const rows=report.rows.filter(x=>{
+        const hay=[x.a.nra,x.a.name].join(" ").toLowerCase();
+        if(q && !hay.includes(q))return false;
+        if(filter==="arrears" && x.overdueCount===0)return false;
+        if(filter==="missing" && !x.missing)return false;
+        if(filter==="clear" && (x.overdueCount>0 || x.missing))return false;
+        return true;
+    });
+
+    body.innerHTML=rows.length?rows.map((x,i)=>`<tr>
+        <td>${i+1}</td>
+        <td>${esc(x.a.nra||"-")}</td>
+        <td><b>${esc(x.a.name)}</b></td>
+        ${x.statuses.map(st=>`<td>${trendStatusBadge(st)}</td>`).join("")}
+        <td>${x.eligibleCount} bulan</td>
+        <td><b>${x.overdueCount} / ${x.eligibleCount} bulan</b></td>
+        <td><b>${rupiah(x.overdueAmount)}</b></td>
+    </tr>`).join(""):`<tr><td colspan="9" class="empty">Tidak ada atlet yang sesuai dengan filter.</td></tr>`;
+
+    const shownOverdue=rows.filter(x=>x.overdueCount>0).length;
+    const shownMissing=rows.filter(x=>x.missing).length;
+    const shownAmount=rows.reduce((sum,x)=>sum+x.overdueAmount,0);
+    document.getElementById("duesTrendFoot").innerHTML=`<tr><th colspan="${4+report.months.length}" style="text-align:right">TOTAL PADA TAMPILAN (${rows.length} atlet; ${shownOverdue} menunggak; ${shownMissing} perlu cek data)</th><th colspan="2">${rupiah(shownAmount)}</th></tr>`;
+}
+
+function exportThreeMonthDuesReport(){
+    if(typeof XLSX==="undefined"){
+        alert("Library Excel belum termuat. Pastikan internet aktif lalu buka ulang aplikasi.");
+        return;
+    }
+    const report=getThreeMonthDuesReportData();
+    const labels=report.months.map(duesTrendMonthLabel);
+    const count1=report.rows.filter(x=>x.overdueCount===1).length;
+    const count2=report.rows.filter(x=>x.overdueCount===2).length;
+    const count3=report.rows.filter(x=>x.overdueCount===3).length;
+    const total=report.rows.reduce((sum,x)=>sum+x.overdueAmount,0);
+    const missing=report.rows.filter(x=>x.missing).length;
+    const wb=XLSX.utils.book_new();
+
+    const summary=[
+        ["MONITORING IURAN & TUNGGAKAN 3 BULAN — NAGARAJA BASKETBALL"],
+        [`Periode: ${labels.join(" | ")}`],
+        [],
+        ["Kategori","Jumlah"],
+        ["Atlet aktif",report.rows.length],
+        ["Menunggak 1 bulan",count1],
+        ["Menunggak 2 bulan",count2],
+        ["Menunggak 3 bulan",count3],
+        ["Total nilai tunggakan",total],
+        ["Atlet dengan data kosong / perlu validasi",missing],
+        [],
+        ["Catatan","Data Kosong dan Perlu Validasi tidak otomatis dihitung sebagai tunggakan. Status khusus tidak dihitung sebagai piutang."]
+    ];
+    const wsSummary=XLSX.utils.aoa_to_sheet(summary);
+    wsSummary["!cols"]=[{wch:55},{wch:26}];
+    if(wsSummary["B9"])wsSummary["B9"].z='"Rp" #,##0';
+    XLSX.utils.book_append_sheet(wb,wsSummary,"Ringkasan 3 Bulan");
+
+    const detail=[[
+        "No","NRA","Nama Atlet",...labels,"Bulan Berlaku","Jumlah Bulan Menunggak","Total Tunggakan","Perlu Cek Data"
+    ]];
+    report.rows.forEach((x,i)=>{
+        detail.push([
+            i+1,
+            x.a.nra||"",
+            x.a.name||"",
+            ...x.statuses.map(st=>st.label),
+            x.eligibleCount,
+            x.overdueCount,
+            x.overdueAmount,
+            x.missing?"Ya":"Tidak"
+        ]);
+    });
+    const wsDetail=XLSX.utils.aoa_to_sheet(detail);
+    wsDetail["!cols"]=[{wch:7},{wch:18},{wch:30},...labels.map(()=>({wch:22})),{wch:16},{wch:22},{wch:22},{wch:18}];
+    const amountCol=String.fromCharCode(65+3+labels.length+2);
+    if(wsDetail[`${amountCol}2`]){
+        for(let r=2;r<=detail.length;r++)if(wsDetail[`${amountCol}${r}`])wsDetail[`${amountCol}${r}`].z='"Rp" #,##0';
+    }
+    XLSX.utils.book_append_sheet(wb,wsDetail,"Detail Atlet");
+    const filePeriod=report.months[0].replace(/-/g,"")+"-"+report.months[2].replace(/-/g,"");
+    XLSX.writeFile(wb,`Monitoring_Tunggakan_Nagaraja_${filePeriod}.xlsx`);
 }
 
 function exportFinanceExcel(){
